@@ -44,6 +44,7 @@ Bash 툴(POSIX 셸·Git Bash)과 PowerShell 툴 양쪽을 대상으로 한다. �
      사유로 고쳐 쓰는 법을 알려 모델이 스스로 다시 실행하게 한다(CC 2.1.325 의 조건을 좁게 옮겼다).
      같은 이유로 따옴표 없는 heredoc 본문의 백틱도 거부한다(CC 파서의 unparsed_line 확인 창, 2.1.327).
      명령 글자 어디든 `$$(`·`$${`·`$$[` 가 있는 꼴도 거부한다(CC 파서가 명령 전체를 ERROR 로 보는 꼴, 2.1.328).
+     `$` 가 살아 있는 자리의 zsh 파라미터 플래그 `${(P)v}` 도 거부한다(같은 ERROR, 2.1.332).
      그 밖에는 위험이 자명한 셋만 ask 로 사람에게 묻고 나머지는 판정하지 않는다.
        - 루트/홈 전체 삭제 (rm 으로 / · /* · ~ · $HOME ; Remove-Item 류로 드라이브 루트·홈)
        - 디스크 파괴 (mkfs*·newfs*·wipefs -a, dd of=<디스크>, > <디스크>, /dev/ 대상 파티션 편집기
@@ -458,10 +459,38 @@ DOUBLE_DOLLAR_RE = re.compile(r"\$\$[({\[]")
 DOUBLE_DOLLAR_FIX = (" Write file content that contains it with the Edit or Write tool, or build it in the script so the "
                      "command text never has `$$` right before `(`, `{` or `[` (e.g. Python '$' * 2 + '('), "
                      "then run it again.")
+# zsh 파라미터 플래그 `${(P)v}`·`${(L)x}` 는 bash 문법에 없어서, `$` 가 살아 있는 자리(따옴표 밖·큰따옴표 안·따옴표 없는
+# heredoc 본문)에 있으면 Claude Code 파서가 명령 전체를 ERROR 로 보고 bypass 모드에서도 묻는다(2.1.332 의 파서를 떼어
+# 돌려 확인했다). 작은따옴표·주석·따옴표 친 heredoc·`\$` 안은 괜찮다. 2026-11-30 실사용: `"${(P)v}"` 로 변수 넷을 점검.
+ZSH_FLAG_RE = re.compile(r"\$\{\s*\(")
+HEREDOC_ZSH_FLAG_RE = re.compile(r"(?:^|[^\\])(?:\\\\)*\$\{\s*\(")
+ZSH_FLAG_FIX = (" Use plain syntax that bash and zsh both read: write each variable out (\"$SUMS\" instead of "
+                "\"${(P)v}\" in a loop), or put zsh-only code in a script file and run it with zsh, then run it again.")
 
 
-def _unquoted_heredoc_backtick(command):
-    """따옴표 없는 heredoc 본문에 이스케이프되지 않은 백틱이 있으면 그 끝 표지, 없으면 None.
+def _zsh_flag(text):
+    """작은따옴표·백슬래시 밖의 `${(` 글자, 없으면 None. text 는 _clean 을 거친 것(heredoc 본문·주석 없음)."""
+    quote, i = None, 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not quote:
+            quote = c
+        elif c == '"':
+            quote = None if quote else c
+        elif c == "$":
+            m = ZSH_FLAG_RE.match(text, i)
+            if m:
+                return m.group(0)
+        i += 1
+    return None
+
+
+def _unquoted_heredoc_match(command, regex):
+    """따옴표 없는 heredoc 본문에 regex 가 맞으면 그 끝 표지, 없으면 None.
 
     끝 표지 줄이 없는 꼴(산술 `$((a<<b))`, 따옴표 안의 `<<`)은 본문이 없다고 보고 넘긴다(놓칠 뿐).
     """
@@ -483,7 +512,7 @@ def _unquoted_heredoc_backtick(command):
         else:
             continue  # 끝 표지가 없다
         quoted = any(q in m.group(0) for q in "'\"\\")
-        if not quoted and UNESCAPED_BACKTICK_RE.search(command[start:i]):
+        if not quoted and regex.search(command[start:i]):
             return end
         lo, pos = start, nxt
     return None
@@ -491,7 +520,7 @@ def _unquoted_heredoc_backtick(command):
 
 def redirect_reason(command):
     """(로그 판정 이름, 모델에게 보일 거부 사유) 또는 None."""
-    end = _unquoted_heredoc_backtick(command)
+    end = _unquoted_heredoc_match(command, UNESCAPED_BACKTICK_RE)
     if end:
         return ("deny-heredoc-backtick", "Blocked before Claude Code's parser check prompts the user: the body of the "
                 "unquoted heredoc <<%s has a backtick, which the shell runs as command substitution." % end + HEREDOC_FIX)
@@ -501,6 +530,13 @@ def redirect_reason(command):
                 "'%s', which Claude Code treats as unparseable anywhere, even inside quotes or a quoted heredoc." % m.group(0)
                 + DOUBLE_DOLLAR_FIX)
     text = _clean(command, False)
+    flag = _zsh_flag(text)
+    end = None if flag else _unquoted_heredoc_match(command, HEREDOC_ZSH_FLAG_RE)
+    if flag or end:
+        where = "'%s'" % flag if flag else "the body of the unquoted heredoc <<%s" % end
+        return ("deny-zsh-flag", "Blocked before Claude Code's parser check prompts the user: %s has a zsh parameter "
+                "flag `${(...)name}`, which bash syntax does not have, so Claude Code cannot parse the command." % where
+                + ZSH_FLAG_FIX)
     if CMDSUB_RM_RE.search(text):
         return "deny-rm-cmdsub", "Blocked before Claude Code's rm check prompts the user: the rm target is a command substitution." + REDIRECT_FIX
     after_cd, words = False, []

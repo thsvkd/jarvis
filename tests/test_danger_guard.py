@@ -368,6 +368,37 @@ def test_powershell_double_dollar_is_not_redirected():
     assert decision_of(ps("Write-Output '$$(a)'")) != "deny"
 
 
+# zsh 파라미터 플래그 `${(P)v}` 는 bash 문법에 없어서, `$` 가 살아 있는 자리에 있으면 Claude Code 파서가 명령 전체를
+# ERROR 로 보고 bypass 모드에서도 묻는다(2.1.332 의 파서를 떼어 돌려 확인했다). 2026-11-30 실사용 명령을 줄여 넣었다.
+ZSH_FLAG_REDIRECT = [
+    'SUMS=$(getv SumsSha256); for v in SUMS EH; do [ -n "${(P)v}" ] && echo "$v ok"; done; cat > $S/a.ps1 <<EOF\n'
+    "\\$d = 'C:\\x'\n\"2\" | powershell -File \"\\$d\\i.ps1\" -Sums '$SUMS'\nEOF\necho written",
+    "echo ${(L)x}",
+    'echo "${ (P)v}"',
+    "cat <<EOF\n${(f)x}\nEOF",
+]
+ZSH_FLAG_NOT_REDIRECTED = [
+    "echo '${(P)v}'",
+    "echo \\${(P)v}",
+    "echo hi # ${(P)v}",
+    "cat <<'EOF'\n${(P)v}\nEOF",
+    "cat <<EOF\n\\${(P)v}\nEOF",
+    'echo "it\'s $v" ${v} $(( (1)+2 ))',
+]
+
+
+@pytest.mark.parametrize("cmd", ZSH_FLAG_REDIRECT)
+def test_zsh_parameter_flag_is_denied_with_fix_hint(cmd):
+    p = payload_of(bash(cmd))["hookSpecificOutput"]
+    assert p["permissionDecision"] == "deny", cmd
+    assert "bash and zsh both read" in p["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("cmd", ZSH_FLAG_NOT_REDIRECTED)
+def test_inert_zsh_parameter_flag_is_not_redirected(cmd):
+    assert decision_of(bash(cmd)) != "deny", cmd
+
+
 @pytest.mark.parametrize("cmd", NOT_BLOCKED)
 def test_not_blocked(cmd):
     assert decision_of(bash(cmd)) in (None, "allow"), cmd
