@@ -321,11 +321,12 @@ POSIX SSH 기기의 `GET /api/devices/<id>/jarvis/update`(갱신 진행)는 ssh 
 
 ## 세션 수집 (core 전용)
 
-> 2026-11-16 사용자 승인으로 더했다. 옛 `~/.local/share/session-vault/vault.py`(sync·verify·self-test)와 `nightly.sh`(restic backup·check)를 `jarvis/session_vault.py` 로 옮겼다. 수용 케이스는 `TEST_SPEC.md` 의 VAULT-1~10.
+> 2026-11-16 사용자 승인으로 더했다. 옛 `~/.local/share/session-vault/vault.py`(sync·verify·self-test)와 `nightly.sh`(restic backup·check)를 `jarvis/session_vault.py` 로 옮겼다. 2026-12-01 사용자 승인으로 Grok CLI·Gemini CLI·agy 세션을 더했다. 수용 케이스는 `TEST_SPEC.md` 의 VAULT-1~11.
 
 - 켜는 조건: core(`devices` 가 있다)이고 설정 파일에 `[session_vault] enabled = true`. 기본은 꺼짐이고 Windows core 와 root 로 도는 게이트웨이에서는 켜지지 않는다. 설정 키는 `configuration.md` 의 "세션 수집".
 - 경로(바꾸지 않는다. AgentsView 색인이 가리킨다): 사본 `~/session-vault/mirror/<기기>`, 마지막 성공 `~/session-vault/state.json`(`{기기: 시작 epoch 초}`), 로그 `~/session-vault/logs/nightly-YYYYMMDD.log`.
 - 수집: core 가 SSH(BatchMode, 연결 공유·전달 없음)로 표준 라이브러리 python 페이로드를 표준 입력으로 보내 tar 를 받는다. 원격에는 설치하지 않고, 각 기기의 게이트웨이(`:9300`)로는 세션을 주고받지 않는다. 기기 4개씩 병렬, 기기 하나 2시간·20 GiB 상한, 사본 디스크 여유 5 GiB 미만이면 멈춘다. 게이트웨이의 '지금 수집'·예약은 수집을 자식 프로세스(`python -m jarvis session-vault sync`)로 띄운다(원격 데이터를 게이트웨이 프로세스 밖에서 푼다).
+- 대상 하네스: Claude Code·Codex·Hermes·Orca·Grok CLI·Gemini CLI·agy(Antigravity CLI). 뿌리 목록은 VAULT-3, agy 의 SQLite 는 읽기 전용 backup 스냅샷으로 보낸다(VAULT-11).
 - 사본 규칙: 정규 파일만, 사본 폴더 밖 경로(이미 있는 디렉터리 링크 경유 포함)는 거부, 임시 파일에 쓴 뒤 교체, 지우지 않는다. 자격 증명 파일은 원격에서부터 보내지 않는다.
 - 백업: 수집 뒤 `restic backup` 과 `restic check --read-data-subset=2%`. forget·prune 은 하지 않는다. 저장소는 설정 `restic_repository`, 비밀번호는 `~/.config/session-vault/restic-password` 파일에서만.
 - 동시 실행: `~/session-vault/.jarvis.lock`(flock)을 쥔 실행 하나만 쓴다. 옛 `session-vault/vault.py`·`nightly.sh` 프로세스가 돌면 시작하지 않는다(전환하는 날 두 작업이 같은 사본에 쓰지 않게).

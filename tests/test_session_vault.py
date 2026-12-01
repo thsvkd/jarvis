@@ -141,6 +141,26 @@ class PayloadTest(unittest.TestCase):
                                ".config/orca/codex-runtime-home/home/sessions/r.jsonl",
                                ".hermes/sessions/h.json", ".hermes/profiles/p1/sessions/h.json"})
 
+    def test_walk_cli_harnesses(self):
+        """covers: VAULT-3"""
+        g = self.payload()
+        agy = ".gemini/antigravity-cli/"
+        keep = {".grok/sessions/%2Fw/01a/chat_history.jsonl", ".grok/sessions/%2Fw/prompt_history.jsonl",
+                ".gemini/tmp/proj/chats/session-1.jsonl", ".gemini/tmp/proj/chats/parent/sub.jsonl",
+                ".cache/.gemini/tmp/proj/chats/session-2.json",
+                agy + "conversations/c.db", agy + "brain/c/plan.md", agy + "annotations/c.pbtxt",
+                agy + "knowledge/k.md", agy + "history.jsonl", agy + "conversation_summaries.db"}
+        drop = {".grok/auth.json", ".grok/logs/unified.jsonl", ".grok/sessions/%2Fw/auth.json",
+                ".gemini/tmp/bin/rg", ".gemini/tmp/proj/.project_root", ".gemini/oauth_creds.json",
+                agy + "conversations/c.db-wal", agy + "conversations/c.db-shm", agy + "antigravity-oauth-token",
+                agy + "bin/agy", agy + "cache/x", agy + "cli.log"}
+        with tempfile.TemporaryDirectory() as home:
+            for rel in keep | drop:
+                os.makedirs(os.path.dirname(os.path.join(home, rel)), exist_ok=True)
+                open(os.path.join(home, rel), "w").close()
+            got = {r for _, r, _ in g["walk"](home)}
+        self.assertEqual(got, keep)
+
     def test_safe_path(self):
         """covers: VAULT-2"""
         root = tempfile.mkdtemp()
@@ -340,6 +360,35 @@ class SyncTest(unittest.TestCase):
         self.assertTrue(os.path.exists(keep))
         self.assertEqual(sv.sync("me", None, "python3", time.time() + DAY, self.root)["files"], 0)
         self.assertTrue(sv.verify("me", None, "python3", self.root)["ok"])
+
+    def test_agy_sqlite_is_sent_as_a_snapshot(self):
+        """covers: VAULT-11"""
+        import sqlite3
+        conv = os.path.join(self.home, ".gemini/antigravity-cli/conversations")
+        os.makedirs(conv)
+        db = os.path.join(conv, "c.db")
+        live = sqlite3.connect(db)  # 연결을 쥔 채로 두어 행이 WAL 에만 있게 한다
+        live.execute("pragma journal_mode=wal")
+        live.execute("create table t(x)")
+        live.executemany("insert into t values(?)", [("행",)] * 50)
+        live.commit()
+        try:
+            self.assertTrue(os.path.getsize(db + "-wal"))
+            old = time.time() - 30 * DAY
+            os.utime(db, (old, old))  # 본 파일만 옛것이어도 WAL 이 새로우면 보낸다
+            with open(os.path.join(conv, "bad.db"), "w") as f:
+                f.write("SQLite 가 아니다")
+            r = sv.sync("me", None, "python3", time.time() - DAY, self.root)
+            base = os.path.join(self.root, "mirror", "me", ".gemini/antigravity-cli/conversations")
+            self.assertEqual(sorted(os.listdir(base)), ["c.db"])  # -wal·-shm 은 없고, 깨진 db 는 원본째 보내지 않는다
+            self.assertEqual([f[0] for f in r["failed"]], [".gemini/antigravity-cli/conversations/bad.db"])
+            copy = sqlite3.connect(os.path.join(base, "c.db"))
+            self.assertEqual(copy.execute("select count(*) from t").fetchone()[0], 50)
+            copy.close()
+            v = sv.verify("me", None, "python3", self.root)
+            self.assertEqual(v["bad"], [[".gemini/antigravity-cli/conversations/bad.db", "DatabaseError"]], v)
+        finally:
+            live.close()
 
     def test_run_writes_log_state_and_restic(self):
         """covers: VAULT-5, VAULT-8"""

@@ -54,6 +54,11 @@ import hashlib, json, os, stat, sys, tarfile, tempfile
 SESSION_ROOTS = (".claude/projects", ".codex/sessions", ".codex/archived_sessions")
 ORCA_ROOTS = (".config/orca", ".config/orca-desktop", "Library/Application Support/orca",
               "Library/Application Support/orca-desktop", ".orca", "AppData/Roaming/orca", "AppData/Roaming/orca-desktop")
+# Grok CLI 와 agy(Antigravity CLI). 파일 뿌리도 있다. Gemini CLI 는 tmp/<프로젝트>/chats 라 walk 에서 펼친다
+AGY = ".gemini/antigravity-cli/"
+CLI_ROOTS = (".grok/sessions",) + tuple(AGY + r for r in ("conversations", "brain", "annotations", "knowledge",
+                                                          "history.jsonl", "conversation_summaries.db"))
+GEMINI_TMPS = (".gemini/tmp", ".cache/.gemini/tmp")  # 뒤는 macOS sandbox-exec 로 돌 때
 # 실행 코드 사본과 캐시(다시 받을 수 있다), 자격 증명(세션 복원에 필요 없고 평문 사본에 두면 안 된다)
 SKIP_DIRS = {"Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "Crashpad", "orcad-artifacts",
              "serve-supervisor", "daemon-host", "daemon-host-profiles", "node_modules", "plugins",
@@ -66,18 +71,35 @@ def skip_file(name):
     return name in SKIP_FILES or name.endswith((".key", ".sock", ".lock")) or name.startswith("Singleton") \
         or any(w in low for w in ("secret", "credential", "token"))
 
+def agy_db(rel):
+    return rel.startswith(AGY) and rel.endswith(".db")
+
+def subdirs(home, root, leaf):
+    base = os.path.join(home, *root.split("/"))
+    return [root + "/" + e + leaf for e in sorted(os.listdir(base))] if os.path.isdir(base) else []
+
 def walk(home):
-    profiles = os.path.join(home, ".hermes", "profiles")
-    hermes = [".hermes/sessions"] + ([".hermes/profiles/" + e + "/sessions" for e in sorted(os.listdir(profiles))] if os.path.isdir(profiles) else [])
-    for group, roots in ((False, SESSION_ROOTS + tuple(hermes)), (True, ORCA_ROOTS)):
+    hermes = [".hermes/sessions"] + subdirs(home, ".hermes/profiles", "/sessions")
+    gemini = [c for t in GEMINI_TMPS for c in subdirs(home, t, "/chats")]
+    for group, roots in ((False, SESSION_ROOTS + tuple(hermes)), (True, ORCA_ROOTS + CLI_ROOTS + tuple(gemini))):
         for root in roots:
             base = os.path.join(home, *root.split("/"))
+            try:
+                st = os.lstat(base)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):  # 파일 뿌리(agy history.jsonl 등)
+                if not skip_file(os.path.basename(base)):
+                    yield base, root, st
+                continue
             for r, ds, fs in os.walk(base):
                 if group:
                     ds[:] = [d for d in ds if d not in SKIP_DIRS]
                 for f in fs:
                     if group and skip_file(f):
                         continue
+                    if f.endswith(("-wal", "-shm")) and agy_db(os.path.relpath(os.path.join(r, f[:-4]), home).replace(os.sep, "/")):
+                        continue  # 스냅샷이 WAL 을 담는다
                     p = os.path.join(r, f)
                     try:
                         st = os.lstat(p)
@@ -86,16 +108,48 @@ def walk(home):
                     if stat.S_ISREG(st.st_mode):
                         yield p, os.path.relpath(p, home).replace(os.sep, "/"), st
 
+def snapshot(p):
+    """agy SQLite 를 읽기 전용으로 열어 backup 으로 만든 스냅샷 파일 경로(WAL 반영, 원본은 건드리지 않는다)."""
+    import sqlite3, urllib.parse
+    fd, tmp = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        src = sqlite3.connect("file:" + urllib.parse.quote(p) + "?mode=ro", uri=True)
+        try:
+            dst = sqlite3.connect(tmp)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return tmp
+
+def changed_at(p, rel, st):
+    t = max(st.st_mtime, st.st_ctime)  # codex 는 압축 파일에 옛 mtime 을 남긴다
+    if agy_db(rel):
+        try:
+            w = os.stat(p + "-wal")
+            t = max(t, w.st_mtime, w.st_ctime)
+        except OSError:
+            pass
+    return t
+
 def stream(home, since):
     # 스풀에 먼저 복사한다: 읽는 사이 파일이 줄거나 늘어도 tar 헤더와 내용 길이가 어긋나지 않는다
     count = size = 0
     failed = []
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as t:
         for p, rel, st in walk(home):
-            if max(st.st_mtime, st.st_ctime) < since:  # codex 는 압축 파일에 옛 mtime 을 남긴다
+            if changed_at(p, rel, st) < since:
                 continue
+            snap = None
             try:
-                with open(p, "rb") as src, tempfile.SpooledTemporaryFile(max_size=64 << 20) as spool:
+                snap = snapshot(p) if agy_db(rel) else None  # 못 만들면 원본을 보내지 않고 실패로 남긴다
+                with open(snap or p, "rb") as src, tempfile.SpooledTemporaryFile(max_size=64 << 20) as spool:
                     while True:
                         b = src.read(1 << 20)
                         if not b:
@@ -108,21 +162,29 @@ def stream(home, since):
                     t.addfile(ti, spool)
                     count += 1
                     size += n
-            except OSError as e:
+            except Exception as e:  # OSError 와 스냅샷의 sqlite3.Error·ImportError
                 failed.append([rel, type(e).__name__])
+            finally:
+                if snap:
+                    os.unlink(snap)
     sys.stderr.write(json.dumps({"files": count, "bytes": size, "failed": failed}) + "\n")
 
 def digests(home):
     out = sys.stdout
     for p, rel, st in walk(home):
         h = hashlib.sha256()
+        snap = None
         try:
-            with open(p, "rb") as f:
+            snap = snapshot(p) if agy_db(rel) else None  # 사본은 스냅샷이므로 같은 방식으로 잰다
+            with open(snap or p, "rb") as f:
                 for b in iter(lambda: f.read(1 << 20), b""):
                     h.update(b)
-        except OSError as e:
+        except Exception as e:
             out.write(json.dumps({"rel": rel, "error": type(e).__name__}) + "\n")
             continue
+        finally:
+            if snap:
+                os.unlink(snap)
         out.write(json.dumps({"rel": rel, "sha256": h.hexdigest(), "size": st.st_size, "mtime": st.st_mtime}) + "\n")
 
 if __name__ == "__main__" and MODE:
