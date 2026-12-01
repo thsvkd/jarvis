@@ -399,6 +399,50 @@ def test_inert_zsh_parameter_flag_is_not_redirected(cmd):
     assert decision_of(bash(cmd)) != "deny", cmd
 
 
+# `$(` 안의 `(…)` 가 `)` 에 붙어 `))` 로 닫히면 Claude Code 파서가 산술 닫기로 읽어 명령 전체를 ERROR 로 본다
+# (2.1.332 의 파서를 떼어 돌려 아래 두 목록을 모두 확인했다). 첫 줄은 2026-12-02 실사용 명령을 줄인 것이다.
+CMDSUB_PAREN_REDIRECT = [
+    'grep -v x s.env | while IFS== read -r k v; do v=${v%\\"}; st=$([ -z "$v" ] && echo EMPTY || '
+    '(grep -qx "$(h "$v")" f && echo IN || echo no)); echo "$k len=${#v} $st"; done',
+    "x=$(a | (b))",
+    'echo "$(a || (b))"',
+    "x=$(a || (b; (c)))",
+    "x=$(a || ( (c)) )",
+    "x=$(a || (echo $(c)))",
+    "x=$(a=(1 2))",
+    "cat > f.py <<'EOF'\nprint(1)\nEOF\nport=$([ $s = a ] && echo 1 || ([ $s = b ] && echo 2 || echo 3))",
+]
+CMDSUB_PAREN_NOT_REDIRECTED = [
+    "x=$(a || (b) )",
+    "x=$( (b) )",
+    "(a || (b))",
+    "cat <(a || (b))",
+    "x=$(echo $(b))",
+    "x=$(a <(b))",
+    "x=$(ls !(x))",
+    "x=$(a || ((i++)))",
+    "x=$(( (1+2)))",
+    'x=$(echo "(b))")',
+    "x=$(echo '(b))')",
+    "x=$(case $y in a) b;; esac)",
+    "x=`a || (b)`",
+    'S=$(dirname "$(python3 - <<\'EOF\'\nprint(f(g("x")))\nEOF\n)"); echo "$S"',
+    "x=$(a) # $(b || (c))",
+]
+
+
+@pytest.mark.parametrize("cmd", CMDSUB_PAREN_REDIRECT)
+def test_cmdsub_paren_close_is_denied_with_fix_hint(cmd):
+    p = payload_of(bash(cmd))["hookSpecificOutput"]
+    assert p["permissionDecision"] == "deny", cmd
+    assert "space between the two closing parentheses" in p["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("cmd", CMDSUB_PAREN_NOT_REDIRECTED)
+def test_parseable_paren_close_is_not_redirected(cmd):
+    assert decision_of(bash(cmd)) != "deny", cmd
+
+
 @pytest.mark.parametrize("cmd", NOT_BLOCKED)
 def test_not_blocked(cmd):
     assert decision_of(bash(cmd)) in (None, "allow"), cmd

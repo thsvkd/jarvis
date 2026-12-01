@@ -466,6 +466,70 @@ ZSH_FLAG_RE = re.compile(r"\$\{\s*\(")
 HEREDOC_ZSH_FLAG_RE = re.compile(r"(?:^|[^\\])(?:\\\\)*\$\{\s*\(")
 ZSH_FLAG_FIX = (" Use plain syntax that bash and zsh both read: write each variable out (\"$SUMS\" instead of "
                 "\"${(P)v}\" in a loop), or put zsh-only code in a script file and run it with zsh, then run it again.")
+# `$(` 안에서 서브셸·배열 괄호를 닫는 `)` 바로 뒤에 `)` 가 붙으면(`$(a || (b))`, `$(a=(1 2))`) Claude Code 파서가 `))` 를
+# 산술 닫기로 읽어 명령 전체를 ERROR 로 보고 bypass 모드에서도 묻는다. bash 는 문제없이 읽는다. `$( (b) )`·`<(…)`·
+# extglob `!(…)`·산술 `((…))`·`$(… $(c))` 는 괜찮다(2.1.332 의 파서를 떼어 돌려 확인했다). 2026-12-02 실사용:
+# `st=$([ -z "$v" ] && echo EMPTY || (grep … && echo A || echo B))`.
+CMDSUB_PAREN_FIX = (" Put a space between the two closing parentheses (`(b) )` instead of `(b))`), then run it again.")
+
+
+def _cmdsub_paren_close(text):
+    """`$(` 안에서 `(`(서브셸·배열)을 닫는 `)` 뒤에 `)` 가 붙은 자리, 없으면 None.
+
+    text 는 원문이다. _clean 은 큰따옴표 안 `"$(cat <<'EOF'` 의 heredoc 본문을 남기므로 주석·heredoc 을 여기서 건너뛴다.
+    """
+    stack, quote, i, ends = [], None, 0, []  # stack: (종류, 들어가기 전 따옴표). 종류는 cmd·sub·arith·other
+    while i < len(text):
+        c, nxt = text[i], text[i + 1:i + 2]
+        if c == "#" and not quote and (not i or text[i - 1] in " \t\n;&|()"):
+            j = text.find("\n", i)
+            i = len(text) if j < 0 else j
+            continue
+        heredoc = c == "<" and not quote and text[i - 1:i] != "<" and not (stack and stack[-1][0] == "arith")
+        m = HEREDOC_RE.match(text, i) if heredoc else None
+        if m:
+            ends.append(m.group(1))
+            i = m.end()
+            continue
+        if c == "\n" and ends:
+            i += 1
+            for end in ends:
+                while i < len(text):
+                    j = text.find("\n", i)
+                    line, i = text[i:len(text) if j < 0 else j], len(text) if j < 0 else j + 1
+                    if line.strip() == end:
+                        break
+            ends = []
+            continue
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif c == "\\":
+            i += 1
+        elif c == "'" and not quote:
+            quote = c
+        elif c == '"':
+            quote = None if quote else c
+        elif c == "$" and nxt == "(":
+            arith = text.startswith("((", i + 1)
+            stack.append(("arith" if arith else "cmd", quote))
+            quote, i = None, i + (2 if arith else 1)
+        elif quote:
+            pass
+        elif c == "(":
+            if text.startswith("((", i) and (not stack or stack[-1][0] != "arith"):
+                stack.append(("arith", None))
+                i += 1
+            else:  # 산술 안의 괄호, 프로세스 치환 <( >(, extglob !( @( 는 걸리지 않는다
+                other = (stack and stack[-1][0] == "arith") or (i and text[i - 1] in "<>!@*+?")
+                stack.append(("other" if other else "sub", None))
+        elif c == ")" and stack:  # 빈 stack 의 `)` 는 case 꼴 — 버린다(놓칠 뿐)
+            kind, quote = stack.pop()
+            if kind == "sub" and nxt == ")" and any(k == "cmd" for k, _ in stack):
+                return text[max(0, i - 30):i + 2]
+            if kind == "arith" and nxt == ")":
+                i += 1
+        i += 1
+    return None
 
 
 def _zsh_flag(text):
@@ -537,6 +601,11 @@ def redirect_reason(command):
         return ("deny-zsh-flag", "Blocked before Claude Code's parser check prompts the user: %s has a zsh parameter "
                 "flag `${(...)name}`, which bash syntax does not have, so Claude Code cannot parse the command." % where
                 + ZSH_FLAG_FIX)
+    close = _cmdsub_paren_close(command.replace("\r\n", "\n"))
+    if close:
+        return ("deny-cmdsub-paren", "Blocked before Claude Code's parser check prompts the user: in '%s' a `(` group "
+                "inside `$(...)` closes right before the `$(...)` closes, and Claude Code misreads `))` as the end of "
+                "arithmetic, so it cannot parse the command." % close + CMDSUB_PAREN_FIX)
     if CMDSUB_RM_RE.search(text):
         return "deny-rm-cmdsub", "Blocked before Claude Code's rm check prompts the user: the rm target is a command substitution." + REDIRECT_FIX
     after_cd, words = False, []
