@@ -103,7 +103,7 @@ s2(Linux)에서 `sys.platform` 을 darwin 으로 바꿔 크래시 없이 스냅�
 설치(새 Mac·Linux 포함. git·Homebrew 가 없어도 된다):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/thsvkd/jarvis/main/install.sh | sh -s -- --core 100.107.29.19
+curl -fsSL https://raw.githubusercontent.com/thsvkd/jarvis/main/install.sh | sh -s -- --core 100.64.0.1
 ```
 
 릴리스에도 설치기가 자산으로 올라가 있어 `https://github.com/thsvkd/jarvis/releases/latest/download/install.sh` 로 받아도 같다(릴리스 본문에 한 줄 안내가 있다. `tools/release.py`).
@@ -189,7 +189,7 @@ Windows 는 게이트웨이로만 돈다: 호스트 자원(CPU·메모리·디�
 새 기기는 관리자 PowerShell 에서 한 줄로 설치한다. Python 이 없으면 winget 으로 깔고, 최신 릴리스를 sha256 으로 확인해 `%LOCALAPPDATA%\jarvis\app` 에 푼 뒤 아래 `deploy\install-windows.ps1` 과 모듈(훅·셋업) 적용까지 한다. `-DryRun` 은 할 일만 보인다.
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/thsvkd/jarvis/main/install.ps1))) -Core 100.107.29.19
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/thsvkd/jarvis/main/install.ps1))) -Core 100.64.0.1
 ```
 
 인자가 없으면 `irm https://github.com/thsvkd/jarvis/releases/latest/download/install.ps1 | iex` 로도 된다.

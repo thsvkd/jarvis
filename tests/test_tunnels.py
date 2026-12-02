@@ -9,10 +9,10 @@ class ParseTest(unittest.TestCase):
 
     def test_reads_loopback_forwards_and_the_ssh_destination_only(self):
         argv = ["/usr/bin/ssh", "-NT", "-i", "/home/pi/.ssh/secret-key", "-o", "IdentitiesOnly=yes",
-                "-L", "127.0.0.1:28899:127.0.0.1:8899", "-L29119:localhost:9119", "thsvkd@100.107.29.19"]
+                "-L", "127.0.0.1:28899:127.0.0.1:8899", "-L29119:localhost:9119", "thsvkd@100.64.0.9"]
         out = tunnels.parse(argv)
-        self.assertEqual(out, [{"port": 28899, "host": "100.107.29.19", "to_port": 8899},
-                               {"port": 29119, "host": "100.107.29.19", "to_port": 9119}])
+        self.assertEqual(out, [{"port": 28899, "host": "100.64.0.9", "to_port": 8899},
+                               {"port": 29119, "host": "100.64.0.9", "to_port": 9119}])
         self.assertNotIn("secret-key", repr(out))  # 키 경로·옵션은 넣지 않는다
 
     def test_skips_forwards_to_other_hosts_or_bound_outside_loopback(self):

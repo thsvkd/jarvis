@@ -126,9 +126,9 @@ class InstallTest(unittest.TestCase):
 
     def test_fresh_mac_gets_gateway_agent_hooks_and_setup(self):
         """covers: BOOT-1"""
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('core = ["100.115.245.91"]', self.read(".config", "jarvis", "config.toml"))
+        self.assertIn('core = ["100.64.0.20"]', self.read(".config", "jarvis", "config.toml"))
         agent = self.read("Library", "LaunchAgents", "dev.jarvis.plist")
         self.assertIn(f"<string>{self.home}/.local/share/jarvis/venv/bin/python</string>", agent)
         self.assertIn(f"<key>WorkingDirectory</key><string>{self.app}</string>", agent)
@@ -153,14 +153,14 @@ class InstallTest(unittest.TestCase):
                 f.write("#!/bin/sh\n" + body + "\n")
             os.chmod(os.path.join(local, name), 0o755)
         self.env["JARVIS_LOGINWINDOW"] = os.path.join(self.tmp, "no-loginwindow.plist")
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Claude 계정 저장 방식: 키체인(auto)", r.stdout)
         self.assertIn("재부팅 뒤 로그인 전에는 Claude 사용량·전환이 되지 않습니다", r.stdout)
 
     def test_rerun_keeps_existing_config_and_does_not_download_again(self):
         """covers: BOOT-1"""
-        self.assertEqual(self.run_install("--core", "100.115.245.91").returncode, 0)
+        self.assertEqual(self.run_install("--core", "100.64.0.20").returncode, 0)
         config = os.path.join(self.home, ".config", "jarvis", "config.toml")
         with open(config, "a") as f:
             f.write("# 사용자가 고친 줄\n")
@@ -179,7 +179,7 @@ class InstallTest(unittest.TestCase):
             body = json.load(f)
         with open(self.manifest, "w") as f:
             json.dump({**body, "sha256": "0" * 64}, f)
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(os.path.exists(self.app))
         self.assertFalse(os.path.exists(os.path.join(self.home, "Library")))
@@ -194,7 +194,7 @@ class InstallTest(unittest.TestCase):
     def test_fresh_linux_gets_a_user_unit_on_the_venv_python_and_the_modules(self):
         """covers: BOOT-2"""
         self.linux()
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertEqual(r.returncode, 0, r.stderr)
         unit = self.read(".config", "systemd", "user", "jarvis.service")
         self.assertIn(f"ExecStart={self.home}/.local/share/jarvis/venv/bin/python -m jarvis", unit)
@@ -202,7 +202,7 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.app, "jarvis", "__main__.py")))
         self.assertNotIn("/usr/bin/python3", unit)
         config = self.read(".config", "jarvis", "config.toml")
-        self.assertIn('core = ["100.115.245.91"]', config)
+        self.assertIn('core = ["100.64.0.20"]', config)
         self.assertNotIn("[infra_units]", config)  # Linux 는 기본 유닛 이름을 쓴다
         self.assertFalse(os.path.exists(os.path.join(self.home, "Library")))
         with open(self.log) as f:
@@ -217,7 +217,7 @@ class InstallTest(unittest.TestCase):
     def test_linux_rerun_keeps_the_unit_and_does_not_restart_a_running_gateway(self):
         """covers: BOOT-2"""
         self.linux()
-        self.assertEqual(self.run_install("--core", "100.115.245.91").returncode, 0)
+        self.assertEqual(self.run_install("--core", "100.64.0.20").returncode, 0)
         unit = os.path.join(self.home, ".config", "systemd", "user", "jarvis.service")
         with open(unit, "a") as f:
             f.write("# 사용자가 고친 줄\n")
@@ -242,7 +242,7 @@ class InstallTest(unittest.TestCase):
         config = os.path.join(self.home, ".config", "jarvis", "config.toml")
         os.makedirs(os.path.dirname(config))
         with open(config, "w") as f:
-            f.write('core = ["100.115.245.91"]\n')
+            f.write('core = ["100.64.0.20"]\n')
         with open(os.path.join(ROOT, "deploy", "jarvis.plist")) as f:
             text = f.read().replace("/Users/USER/.local/share/jarvis/app", self.old).replace("/Users/USER", self.home)
         agent = os.path.join(self.home, "Library", "LaunchAgents", "dev.jarvis.plist")
@@ -304,14 +304,14 @@ class InstallTest(unittest.TestCase):
     def test_before_the_1_8_release_a_fresh_install_still_points_at_app(self):
         """covers: BOOT-1, BOOT-2"""
         self.release(old_templates=True)  # main 의 install.sh 가 1.7.13 릴리스(템플릿 WD = ~/Workspace/jarvis)를 받는다
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"<key>WorkingDirectory</key><string>{self.app}</string>", self.read("Library", "LaunchAgents", "dev.jarvis.plist"))
         self.assertFalse(os.path.exists(os.path.join(self.home, "Workspace")))
         shutil.rmtree(self.home)
         os.makedirs(self.home)
         self.linux()
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"WorkingDirectory={self.app}\n", self.read(".config", "systemd", "user", "jarvis.service"))
 
@@ -557,14 +557,14 @@ class InstallTest(unittest.TestCase):
         """covers: BOOT-2"""
         with open(os.path.join(self.env["PATH"].split(":")[0], "uname"), "w") as f:
             f.write("#!/bin/sh\necho MINGW64_NT\n")
-        r = self.run_install("--core", "100.115.245.91")
+        r = self.run_install("--core", "100.64.0.20")
         self.assertEqual(r.returncode, 1)
         self.assertIn("install.ps1", r.stderr)
         self.assertEqual(os.listdir(self.home), [])
 
     def test_mac_uninstall_removes_the_agent_and_the_runtime_but_keeps_the_config_and_a_dev_checkout(self):
         """covers: BOOT-4 (제안: TEST_SPEC 승인 전)"""
-        self.assertEqual(self.run_install("--core", "100.115.245.91").returncode, 0)
+        self.assertEqual(self.run_install("--core", "100.64.0.20").returncode, 0)
         os.makedirs(os.path.join(self.share, "versions", "1.0.0"))
         os.makedirs(os.path.join(self.old, ".git"))
         agent = os.path.join(self.home, "Library", "LaunchAgents", "dev.jarvis.plist")
@@ -582,7 +582,7 @@ class InstallTest(unittest.TestCase):
     def test_linux_uninstall_stops_and_removes_the_unit(self):
         """covers: BOOT-4 (제안: TEST_SPEC 승인 전)"""
         self.linux()
-        self.assertEqual(self.run_install("--core", "100.115.245.91").returncode, 0)
+        self.assertEqual(self.run_install("--core", "100.64.0.20").returncode, 0)
         os.remove(self.log)
         r = self.run_install("--uninstall")
         self.assertEqual(r.returncode, 0, r.stderr)
